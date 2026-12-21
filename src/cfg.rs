@@ -136,12 +136,24 @@ pub(crate) const fn next_pow2(n: usize) -> usize {
 impl Config for DefaultConfig {
     const INITIAL_PAGE_SIZE: usize = 32;
 
+    // Wasmer fork: `tracing-subscriber`'s `Registry` uses the default config
+    // and offers no way to choose another, and a process that runs more than
+    // 4096 live threads that record spans panicked with "Thread count
+    // overflowed the configured max count". Allow 65536 threads instead.
+    //
+    // The bits for the larger thread ID come from the page address: 24 pages
+    // starting at 32 slots still give every thread ~537M slots. The
+    // generation counter grows from 13 to 17 bits
+    // (30 address + 17 thread ID + 17 generation = 64).
     #[cfg(target_pointer_width = "64")]
-    const MAX_THREADS: usize = 4096;
+    const MAX_THREADS: usize = 65536;
     #[cfg(target_pointer_width = "32")]
     // TODO(eliza): can we find enough bits to give 32-bit platforms more threads?
     const MAX_THREADS: usize = 128;
 
+    #[cfg(target_pointer_width = "64")]
+    const MAX_PAGES: usize = 24;
+    #[cfg(target_pointer_width = "32")]
     const MAX_PAGES: usize = WIDTH / 2;
 }
 
@@ -211,5 +223,22 @@ mod tests {
             let k = slab.insert(i).expect("insert");
             assert_eq!(slab.get(k).expect("get"), i);
         }
+    }
+}
+
+#[cfg(all(test, not(loom), target_pointer_width = "64"))]
+mod default_config_tests {
+    use super::*;
+    use crate::Tid;
+
+    #[test]
+    fn default_config_allows_65536_threads() {
+        DefaultConfig::validate();
+        assert_eq!(DefaultConfig::MAX_SHARDS, 65536);
+        // A thread ID must address every shard.
+        assert!(Tid::<DefaultConfig>::BITS >= DefaultConfig::MAX_SHARDS - 1);
+        // Never weaker ABA protection than upstream's 13-bit generation.
+        assert!(Generation::<DefaultConfig>::LEN >= 13);
+        assert_eq!(DefaultConfig::USED_BITS, WIDTH);
     }
 }
